@@ -1,4 +1,4 @@
-# Lungo la strada
+# Point of Interest
 
 App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una notifica a schermo quando passi vicino a un punto di interesse (chiese, monumenti, musei, castelli, parchi...). La notifica contiene una breve spiegazione presa da Wikipedia e il pulsante **Vai**, che apre Google Maps verso quel punto.
 
@@ -13,6 +13,12 @@ App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una 
    - **Accesso alle notifiche**, che serve solo a capire quando Google Maps sta navigando;
    - **Nessuna limitazione batteria**, altrimenti Android potrebbe bloccare l'avvio automatico.
 5. Avvia una navigazione in Google Maps: l'app parte da sola, e lo vedi dalla notifica "Lungo la strada è attivo". Quando la navigazione finisce, si ferma da sola.
+
+## Novità della versione 1.2
+
+- Nuovo nome e nuova icona: **Point of Interest**.
+- Interfaccia ridisegnata: pulsante grande Avvia/Ferma, configurazione guidata che sparisce quando è completa, impostazioni divise in schede.
+- Voce migliorata: puoi scegliere il **timbro** tra le voci installate (le "molto naturali" vengono proposte per prime) e la **velocità**, e ascoltare un esempio.
 
 ## Novità della versione 1.1
 

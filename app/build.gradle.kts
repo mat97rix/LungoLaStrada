@@ -11,8 +11,8 @@ android {
         applicationId = "it.esempio.lungolastrada"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     // Chiave fissa: così ogni nuova versione si installa sopra la precedente.

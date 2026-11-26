@@ -25,16 +25,26 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon 2>&1 | tee build.log
+
+      # Se la compilazione fallisce, salva il log nel ramo "build-log" per poterlo leggere.
+      - name: Salva log errori
+        if: failure()
+        run: |
+          mkdir -p /tmp/log && cp build.log /tmp/log/ || echo "nessun log" > /tmp/log/build.log
+          cd /tmp/log && git init -q -b build-log && git add build.log
+          git -c user.name=ci -c user.email=ci@example.com commit -qm "log ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build-log
 
       - name: Rinomina APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk LungoLaStrada.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk PointOfInterest.apk
 
       # Pubblica l'APK nella pagina "Releases": si scarica direttamente dal telefono.
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Lungo la strada (build ${{ github.run_number }})
-          body: Scarica LungoLaStrada.apk dal telefono e aprilo per installarlo.
-          files: LungoLaStrada.apk
+          name: Point of Interest (build ${{ github.run_number }})
+          body: Scarica PointOfInterest.apk dal telefono e aprilo per installarlo.
+          files: PointOfInterest.apk
           make_latest: true

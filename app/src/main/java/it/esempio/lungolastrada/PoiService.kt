@@ -109,7 +109,7 @@ class PoiService : Service(), LocationListener {
         prefs = Prefs(this)
         lm = getSystemService(LocationManager::class.java)
         nm = getSystemService(NotificationManager::class.java)
-        speaker = Speaker(this) { if (!isRunning) stopSelf() }
+        speaker = Speaker(this, prefs) { if (!isRunning) stopSelf() }
         createChannels()
     }
 
@@ -276,8 +276,8 @@ class PoiService : Service(), LocationListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return Notification.Builder(this, CH_STATUS)
-            .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setContentTitle("Lungo la strada è attivo")
+            .setSmallIcon(R.drawable.ic_stat_poi)
+            .setContentTitle("Point of Interest è attivo")
             .setContentText("Ti avviso quando passi vicino a un punto di interesse")
             .setContentIntent(open)
             .setOngoing(true)
@@ -318,7 +318,7 @@ class PoiService : Service(), LocationListener {
         val text = poi.extract.let { if (it.length > 450) it.take(447).trimEnd() + "…" else it }
 
         val b = Notification.Builder(this, CH_POI)
-            .setSmallIcon(android.R.drawable.ic_dialog_map)
+            .setSmallIcon(R.drawable.ic_stat_poi)
             .setContentTitle(poi.title)
             .setSubText(poi.category.label)
             .setContentText(subtitle)

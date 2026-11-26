@@ -8,14 +8,50 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.Locale
 
 /**
- * Sintesi vocale del telefono. Mentre parla abbassa il volume delle altre app
- * (la voce di Google Maps, la musica) e poi lo riporta com'era.
+ * Sintesi vocale del telefono, con la voce e la velocità scelte nell'app.
+ * Mentre parla abbassa il volume delle altre app (la voce di Google Maps, la musica).
  * Tutti i metodi vanno chiamati dal thread principale.
  */
-class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.OnInitListener {
+class Speaker(context: Context, private val prefs: Prefs, private val onIdle: () -> Unit) : TextToSpeech.OnInitListener {
+
+    companion object {
+        /** Voci installate per una lingua, dalla più naturale alla meno. */
+        fun voicesFor(tts: TextToSpeech, lang: String): List<Voice> {
+            val all = try { tts.voices } catch (_: Exception) { null } ?: return emptyList()
+            return all
+                .filter { it.locale.language == lang }
+                .filter { !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+                .sortedWith(
+                    compareByDescending<Voice> { it.quality }
+                        .thenBy { it.isNetworkConnectionRequired }
+                        .thenBy { it.name }
+                )
+        }
+
+        /** La voce scelta dall'utente, oppure la migliore disponibile. */
+        fun chosenVoice(tts: TextToSpeech, lang: String, name: String?): Voice? {
+            val list = voicesFor(tts, lang)
+            return list.firstOrNull { it.name == name } ?: list.firstOrNull()
+        }
+
+        fun apply(tts: TextToSpeech, prefs: Prefs, lang: String) {
+            val v = chosenVoice(tts, lang, prefs.voiceName)
+            if (v != null) {
+                tts.setVoice(v)
+            } else {
+                val r = tts.setLanguage(Locale.forLanguageTag(lang))
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault())
+                }
+            }
+            tts.setSpeechRate(prefs.speechRate)
+            tts.setPitch(1.0f)
+        }
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val am = context.getSystemService(AudioManager::class.java)
@@ -54,10 +90,7 @@ class Speaker(context: Context, private val onIdle: () -> Unit) : TextToSpeech.O
     fun speak(text: String, lang: String) {
         if (failed) { onIdle(); return }
         if (!ready) { pending = text to lang; return }
-        val r = tts.setLanguage(Locale.forLanguageTag(lang))
-        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts.setLanguage(Locale.getDefault())
-        }
+        apply(tts, prefs, lang)
         am.requestAudioFocus(focus)
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "poi-${System.nanoTime()}")
     }

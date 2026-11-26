@@ -29,6 +29,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("voiceAuto", true)
         set(v) = sp.edit().putBoolean("voiceAuto", v).apply()
 
+    /** Nome della voce scelta (null = la migliore disponibile). */
+    var voiceName: String?
+        get() = sp.getString("voiceName", null)
+        set(v) = sp.edit().putString("voiceName", v).apply()
+
+    /** Velocità di lettura: 1.0 = normale. */
+    var speechRate: Float
+        get() = sp.getFloat("speechRate", 1.0f)
+        set(v) = sp.edit().putFloat("speechRate", v).apply()
+
     /** Categorie da segnalare. */
     var categories: Set<Category>
         get() {

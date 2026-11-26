@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Strada che sale verso il segnaposto -->
+    <path android:fillColor="#2A5A63"
+        android:pathData="M40,84 L50,58 L58,58 L68,84 Z"/>
+    <path android:fillColor="#E8A33D"
+        android:pathData="M53,64 L55,64 L55.6,70 L52.4,70 Z M52.2,74 L55.8,74 L56.6,82 L51.4,82 Z"/>
+    <!-- Segnaposto -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,24 C44.6,24 37,31.6 37,41 C37,53.8 54,68 54,68 C54,68 71,53.8 71,41 C71,31.6 63.4,24 54,24 Z"/>
+    <!-- Stella al centro -->
+    <path android:fillColor="#E8A33D"
+        android:pathData="M54,32.5 L56.4,38.1 L62.5,38.6 L57.9,42.6 L59.3,48.5 L54,45.4 L48.7,48.5 L50.1,42.6 L45.5,38.6 L51.6,38.1 Z"/>
+</vector>

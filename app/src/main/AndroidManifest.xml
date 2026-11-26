@@ -15,9 +15,10 @@
     </queries>
 
     <application
-        android:label="Lungo la strada"
-        android:icon="@android:drawable/ic_dialog_map"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar"
+        android:label="Point of Interest"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="true">
 
         <activity
@@ -39,7 +40,7 @@
         <service
             android:name=".MapsNavListener"
             android:exported="true"
-            android:label="Lungo la strada"
+            android:label="Point of Interest"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
