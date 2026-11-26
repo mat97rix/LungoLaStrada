@@ -14,6 +14,14 @@ App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una 
    - **Nessuna limitazione batteria**, altrimenti Android potrebbe bloccare l'avvio automatico.
 5. Avvia una navigazione in Google Maps: l'app parte da sola, e lo vedi dalla notifica "Lungo la strada è attivo". Quando la navigazione finisce, si ferma da sola.
 
+## Novità della versione 1.1
+
+- **Voce**: legge ad alta voce il nome del posto e due frasi di spiegazione. Intanto abbassa la voce di Maps e la musica.
+- **Pulsanti nella notifica**: Vai, Ascolta, Salva. Toccando la notifica si apre la voce di Wikipedia.
+- **Foto** del luogo nella notifica.
+- **Categorie**: puoi scegliere cosa segnalare (chiese, castelli, musei, natura, monumenti, altro).
+- **Luoghi salvati**: un elenco nell'app, con i pulsanti "Portami" e "Leggi".
+
 ## Come funziona
 
 | File | Ruolo |

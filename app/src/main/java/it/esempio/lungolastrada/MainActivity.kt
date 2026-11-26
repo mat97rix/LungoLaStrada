@@ -2,6 +2,7 @@ package it.esempio.lungolastrada
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,11 +12,15 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import java.text.DateFormat
+import java.util.Date
 
 /** Schermata unica: permessi, impostazioni, avvio/arresto. */
 class MainActivity : Activity() {
@@ -113,12 +118,86 @@ class MainActivity : Activity() {
             }
         })
 
-        section("3. Avvio")
+        section("3. Voce")
+        root.addView(Switch(this).apply {
+            text = "Leggi ad alta voce ogni punto di interesse"
+            isChecked = prefs.voiceAuto
+            textSize = 16f
+            setPadding(0, dp(8), 0, dp(8))
+            setOnCheckedChangeListener { _, v -> prefs.voiceAuto = v }
+        })
+        text("Mentre parla, la voce di Google Maps e la musica si abbassano. " +
+            "Puoi sempre riascoltare con il pulsante \"Ascolta\" nella notifica.")
+        button("Prova la voce") {
+            PoiService.speak(this, "Qui vicino, a 300 metri: Duomo di Milano. " +
+                "È la cattedrale della città, simbolo del capoluogo lombardo.")
+        }
+
+        section("4. Cosa segnalare")
+        val selected = prefs.categories.toMutableSet()
+        Category.entries.forEach { c ->
+            root.addView(CheckBox(this).apply {
+                text = c.label
+                textSize = 16f
+                isChecked = c in selected
+                setOnCheckedChangeListener { _, v ->
+                    if (v) selected += c else selected -= c
+                    prefs.categories = selected
+                }
+            })
+        }
+
+        section("5. Avvio")
         text(if (PoiService.isRunning) "Stato: attivo" else "Stato: fermo")
         button(if (PoiService.isRunning) "Ferma ora" else "Avvia ora (anche senza Maps)", enabled = hasLocation()) {
             if (PoiService.isRunning) PoiService.stop(this) else PoiService.start(this)
             root.postDelayed({ render() }, 500)
         }
+
+        section("Luoghi salvati")
+        val saved = prefs.saved
+        if (saved.isEmpty()) {
+            text("Ancora nessuno. Tocca \"Salva\" su una notifica per ritrovare qui un posto da visitare con calma.")
+        }
+        saved.forEach { s -> savedRow(s) }
+    }
+
+    private fun savedRow(s: Prefs.Saved) {
+        val when_ = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(s.savedAt))
+        root.addView(TextView(this).apply {
+            text = s.title
+            textSize = 17f
+            setPadding(0, dp(12), 0, 0)
+        })
+        text("Salvato il $when_")
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@MainActivity).apply {
+                text = "Portami"
+                setOnClickListener {
+                    openSafely(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${s.lat},${s.lon}&mode=d"))
+                            .setPackage(PoiService.MAPS_PACKAGE),
+                        Intent(Intent.ACTION_VIEW, Uri.parse("geo:${s.lat},${s.lon}?q=${s.lat},${s.lon}"))
+                    )
+                }
+            })
+            if (s.url.isNotBlank()) addView(Button(this@MainActivity).apply {
+                text = "Leggi"
+                setOnClickListener { openSafely(Intent(Intent.ACTION_VIEW, Uri.parse(s.url))) }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Rimuovi"
+                setOnClickListener { prefs.removeSaved(s.id); render() }
+            })
+        })
+    }
+
+    private fun openSafely(vararg intents: Intent) {
+        for (i in intents) {
+            try { startActivity(i); return } catch (_: ActivityNotFoundException) {}
+        }
+        Toast.makeText(this, "Nessuna app per aprirlo", Toast.LENGTH_SHORT).show()
     }
 
     // ---------- Controlli permessi ----------

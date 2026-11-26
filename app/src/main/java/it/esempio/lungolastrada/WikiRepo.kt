@@ -1,5 +1,7 @@
 package it.esempio.lungolastrada
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.location.Location
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -13,6 +15,8 @@ data class Poi(
     val lon: Double,
     val description: String,
     val extract: String,
+    val thumbUrl: String?,
+    val category: Category,
     val distance: Float,
     val lang: String,
 ) {
@@ -23,21 +27,22 @@ data class Poi(
 
 /**
  * Cerca su Wikipedia le voci geolocalizzate vicino a una posizione.
- * Una sola richiesta restituisce titolo, coordinate, descrizione breve e le prime frasi della voce.
+ * Una sola richiesta restituisce titolo, coordinate, descrizione, foto e le prime frasi della voce.
  * Gratuito, senza chiave API.
  */
 object WikiRepo {
 
-    private const val USER_AGENT = "LungoLaStrada/1.0 (app Android personale)"
+    private const val USER_AGENT = "LungoLaStrada/1.1 (app Android personale)"
 
-    fun nearby(lat: Double, lon: Double, radius: Int, lang: String): List<Poi> {
+    fun nearby(lat: Double, lon: Double, radius: Int, lang: String, categories: Set<Category>): List<Poi> {
         val r = radius.coerceIn(10, 10000)
         val url = "https://$lang.wikipedia.org/w/api.php?action=query&format=json&formatversion=2" +
             "&generator=geosearch&ggscoord=$lat%7C$lon&ggsradius=$r&ggslimit=20" +
-            "&prop=coordinates%7Cdescription%7Cextracts" +
-            "&exintro=1&explaintext=1&exsentences=3&exlimit=20"
+            "&prop=coordinates%7Cdescription%7Cextracts%7Cpageimages" +
+            "&exintro=1&explaintext=1&exsentences=3&exlimit=20" +
+            "&piprop=thumbnail&pithumbsize=256&pilimit=20"
 
-        val json = JSONObject(httpGet(url))
+        val json = JSONObject(String(httpGet(url)))
         val pages = json.optJSONObject("query")?.optJSONArray("pages") ?: return emptyList()
 
         val out = ArrayList<Poi>()
@@ -48,18 +53,33 @@ object WikiRepo {
             val pLat = coord.getDouble("lat")
             val pLon = coord.getDouble("lon")
             Location.distanceBetween(lat, lon, pLat, pLon, dist)
+            val title = p.getString("title")
+            val desc = p.optString("description", "")
             out += Poi(
                 id = p.getLong("pageid"),
-                title = p.getString("title"),
+                title = title,
                 lat = pLat,
                 lon = pLon,
-                description = p.optString("description", ""),
+                description = desc,
                 extract = p.optString("extract", ""),
+                thumbUrl = p.optJSONObject("thumbnail")?.optString("source")?.ifBlank { null },
+                category = Category.of(title, desc),
                 distance = dist[0],
                 lang = lang,
             )
         }
-        return out.filter { isInteresting(it) }.sortedBy { it.distance }
+        return out.filter { isInteresting(it) && it.category in categories }.sortedBy { it.distance }
+    }
+
+    /** Scarica la foto della voce (piccola). Restituisce null se non c'è o se fallisce. */
+    fun thumbnail(url: String?): Bitmap? {
+        if (url == null) return null
+        return try {
+            val bytes = httpGet(url)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Scarta voci poco "turistiche": strade, stazioni, comuni, quartieri... */
@@ -83,15 +103,14 @@ object WikiRepo {
         return true
     }
 
-    private fun httpGet(url: String): String {
+    private fun httpGet(url: String): ByteArray {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 10_000
             conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty("Accept", "application/json")
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            return conn.inputStream.use { it.readBytes() }
         } finally {
             conn.disconnect()
         }
