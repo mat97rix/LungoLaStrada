@@ -1,0 +1,39 @@
+# Lungo la strada
+
+App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una notifica a schermo quando passi vicino a un punto di interesse (chiese, monumenti, musei, castelli, parchi...). La notifica contiene una breve spiegazione presa da Wikipedia e il pulsante **Vai**, che apre Google Maps verso quel punto.
+
+## Come provarla
+
+1. Installa **Android Studio** (gratuito): https://developer.android.com/studio
+2. *File → Open* e scegli la cartella `LungoLaStrada`. Al primo avvio Android Studio scarica da solo quello che serve.
+3. Collega il telefono con il cavo USB (con *Debug USB* attivo nelle Opzioni sviluppatore) e premi ▶ **Run**.
+4. Nell'app concedi i permessi elencati nella sezione 1:
+   - **Posizione** e poi **Consenti sempre**, per seguirti anche quando Maps è in primo piano;
+   - **Notifiche**;
+   - **Accesso alle notifiche**, che serve solo a capire quando Google Maps sta navigando;
+   - **Nessuna limitazione batteria**, altrimenti Android potrebbe bloccare l'avvio automatico.
+5. Avvia una navigazione in Google Maps: l'app parte da sola, e lo vedi dalla notifica "Lungo la strada è attivo". Quando la navigazione finisce, si ferma da sola.
+
+## Come funziona
+
+| File | Ruolo |
+|---|---|
+| `MapsNavListener.kt` | Vede la notifica fissa di navigazione di Google Maps e avvia o ferma il servizio |
+| `PoiService.kt` | Segue il GPS, cerca i punti vicini ogni circa 150 m o 60 s e mostra la notifica |
+| `WikiRepo.kt` | Interroga Wikipedia (gratis, senza chiave): trova le voci geolocalizzate vicine e ne prende le prime 3 frasi |
+| `MainActivity.kt` | Gestisce permessi, raggio (100–2000 m), lingua e avvio manuale |
+
+Regole contro lo spam: ogni punto viene segnalato una sola volta per viaggio, passano almeno 45 secondi tra due avvisi e vengono scartate strade, stazioni, comuni e quartieri.
+
+## Limiti da conoscere
+
+- **"Vai" sostituisce la destinazione in Maps.** Google non permette ad altre app di aggiungere una tappa a una navigazione già in corso. Dopo la visita riprendi la destinazione dalle ricerche recenti di Maps.
+- Il filtro dei punti "interessanti" si basa su parole chiave. Puoi modificarlo in `WikiRepo.kt`, nelle liste `skipTitlePrefixes` e `skipDescriptionWords`.
+- Funziona solo su Android, dalla versione 8 in su. Su iPhone non è possibile leggere lo stato di Google Maps.
+- Alcuni produttori, come Xiaomi, Huawei e Samsung, hanno risparmi energetici aggressivi. Se l'app non parte da sola, cerca "avvio automatico" o "app in background" nelle impostazioni del telefono.
+
+## Idee per migliorarla
+
+- Usare Google Places API al posto di Wikipedia, per foto, orari e valutazioni (serve una chiave a pagamento).
+- Aggiungere un pulsante "Ricordamelo", che salva il punto in una lista da visitare più tardi.
+- Filtrare per categoria (solo chiese, solo natura, solo musei...).
