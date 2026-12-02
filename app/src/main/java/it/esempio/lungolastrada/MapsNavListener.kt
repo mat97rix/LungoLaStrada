@@ -4,9 +4,9 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
 /**
- * Osserva le notifiche: quando Google Maps mostra la sua notifica fissa di navigazione
+ * (Opzione avanzata) Osserva le notifiche: quando Google Maps mostra la sua notifica fissa di navigazione
  * avvia PoiService, quando sparisce lo ferma.
- * (Legge solo le notifiche di Google Maps; tutte le altre vengono ignorate.)
+ * Legge solo le notifiche di Google Maps; tutte le altre vengono ignorate.
  */
 class MapsNavListener : NotificationListenerService() {
 
@@ -32,7 +32,7 @@ class MapsNavListener : NotificationListenerService() {
         } catch (_: Exception) {
             false
         }
-        if (navigating && !PoiService.isRunning) PoiService.start(this)
-        if (!navigating && PoiService.isRunning) PoiService.stop(this)
+        if (navigating && !PoiService.isRunning) PoiService.start(this, PoiService.Source.MAPS)
+        if (!navigating) PoiService.stopIfStartedBy(this, PoiService.Source.MAPS)
     }
 }

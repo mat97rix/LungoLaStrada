@@ -2,6 +2,8 @@ package it.esempio.lungolastrada
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,6 +38,11 @@ import java.util.Date
 
 /** Schermata principale: stato, configurazione, impostazioni e luoghi salvati. */
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
+
+    companion object {
+        /** Usata dalla scorciatoia sull'icona e dal riquadro delle impostazioni rapide. */
+        const val ACTION_START_FROM_SHORTCUT = "it.esempio.lungolastrada.START_FROM_SHORTCUT"
+    }
 
     /** Palette: blu-petrolio dei cartelli turistici, ambra, carta calda. */
     private object C {
@@ -79,6 +86,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             insets
         }
         tts = TextToSpeech(this, this)
+        handleStartIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleStartIntent(intent)
+    }
+
+    private fun handleStartIntent(i: Intent?) {
+        if (i?.action == ACTION_START_FROM_SHORTCUT && hasLocation() && !PoiService.isRunning) {
+            PoiService.start(this)
+            content.postDelayed({ render() }, 600)
+        }
     }
 
     override fun onResume() {
@@ -99,6 +119,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
+        if (requestCode == 4 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) pickCar()
     }
 
     // ---------- Schermata ----------
@@ -107,9 +128,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         content.removeAllViews()
         header()
         if (steps().any { !it.done }) setupCard()
-        whenCard()
+        modeCard()
+        autoStartCard()
         voiceCard()
         categoriesCard()
+        historyCard()
         savedCard()
         content.addView(View(this), LinearLayout.LayoutParams(1, bottomInset + dp(28)))
     }
@@ -121,10 +144,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(22), topInset + dp(24), dp(22), dp(26))
         }
         h.addView(label("Point of Interest", 30f, Color.WHITE, bold = true))
-        h.addView(label("Ti racconta cosa c'è lungo la strada mentre navighi con Google Maps.",
+        h.addView(label("Ti racconta cosa c'è intorno a te, a piedi, in bici o in auto.",
             15f, 0xCCFFFFFF.toInt()).apply { setPadding(0, dp(6), 0, dp(18)) })
 
-        val pill = label(if (running) "●  Attivo · ti sto seguendo" else "○  In pausa", 13f, Color.WHITE, bold = true).apply {
+        val pill = label(if (running) "●  Attivo · ${PoiService.currentMode.label}" else "○  In pausa", 13f, Color.WHITE, bold = true).apply {
             background = rounded(if (running) C.GOOD else 0x33FFFFFF, 50)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -146,8 +169,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         h.addView(main, matchWidth())
 
-        if (prefs.autoWithMaps && hasListenerAccess()) {
-            h.addView(label("Parte da solo quando avvii una navigazione in Google Maps.", 13f, 0xB3FFFFFF.toInt())
+        val autoHint = when {
+            prefs.carBtName != null -> "In auto parte da sola quando ti colleghi a ${prefs.carBtName}."
+            prefs.autoWithMaps && hasListenerAccess() -> "Parte da sola quando avvii una navigazione in Google Maps."
+            else -> null
+        }
+        if (autoHint != null) {
+            h.addView(label(autoHint, 13f, 0xB3FFFFFF.toInt())
                 .apply { setPadding(0, dp(12), 0, 0); gravity = Gravity.CENTER_HORIZONTAL }, matchWidth())
         }
         content.addView(h, matchWidth())
@@ -163,7 +191,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            list += Step("Posizione \"Consenti sempre\"", "Serve per seguirti mentre Maps è in primo piano.",
+            list += Step("Posizione \"Consenti sempre\"", "Serve per seguirti anche a schermo spento o mentre usi altre app.",
                 hasBackgroundLocation(), hasLocation()) {
                 requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 2)
             }
@@ -173,12 +201,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
             }
         }
-        list += Step("Accesso alle notifiche",
-            "Solo per capire quando Maps naviga. Se è bloccato: Info app → ⋮ → Consenti impostazioni con restrizioni.",
-            hasListenerAccess(), true) {
-            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-        list += Step("Nessuna limitazione batteria", "Altrimenti Android può fermare l'app durante il viaggio.",
+        list += Step("Nessuna limitazione batteria", "Altrimenti Android può fermare l'app durante il giro.",
             ignoresBatteryOpt(), true) {
             open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
@@ -203,26 +226,110 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ----- Quando avvisarmi -----
+    // ----- Come ti muovi -----
 
-    private fun whenCard() {
-        val card = card("Quando avvisarmi", null)
-        val value = label("", 26f, C.INK, bold = true)
-        val unit = label("dalla tua posizione", 14f, C.MUTED).apply { setPadding(dp(8), 0, 0, dp(3)) }
-        fun show(v: Int) { value.text = if (v < 1000) "$v m" else "%.1f km".format(v / 1000f) }
-        show(prefs.radius)
-        card.addView(hbox().apply {
-            gravity = Gravity.BOTTOM
-            addView(value); addView(unit)
-        })
-        card.addView(seek(max = (2000 - 100) / 50, progress = (prefs.radius - 100) / 50) { p ->
-            val v = 100 + p * 50
-            prefs.radius = v
-            show(v)
-        }, matchWidth().apply { topMargin = dp(4); bottomMargin = dp(8) })
+    private fun modeCard() {
+        val card = card("Come ti muovi", null)
+        val current = prefs.modePref
+        val options = listOf<Pair<Mode?, String>>(null to "Automatico") + Mode.entries.map { it to it.label }
+        val chips = hbox()
+        options.forEach { (m, name) ->
+            chips.addView(chip(name, current == m) {
+                prefs.modePref = m
+                render()
+            }, wrap().apply { rightMargin = dp(8) })
+        }
+        card.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }, matchWidth())
+
+        val explain = when (current) {
+            null -> "Capisce da solo se cammini, pedali o guidi, dalla velocità, e si adatta."
+            Mode.WALK -> "Entro 150 m, anche i posti piccoli: fontane, palazzi, chiesette. Ti dice se sono a destra o a sinistra."
+            Mode.BIKE -> "Entro 350 m, solo i posti più interessanti, e non quelli che hai già superato."
+            Mode.CAR -> "Solo i posti notevoli, solo a voce e senza pulsanti da toccare. Li ritrovi in \"Visti di recente\" quando ti fermi."
+        }
+        card.addView(label(explain, 14f, C.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+
+        if (current == null || current == Mode.CAR) {
+            divider(card)
+            card.addView(fieldLabel("Raggio in auto").apply { setPadding(0, 0, 0, dp(4)) })
+            val value = label("", 22f, C.INK, bold = true)
+            fun show(v: Int) { value.text = if (v < 1000) "$v m" else "%.1f km".format(v / 1000f) }
+            show(prefs.radius)
+            card.addView(value)
+            card.addView(seek(max = (2000 - 200) / 50, progress = ((prefs.radius - 200) / 50).coerceAtLeast(0)) { p ->
+                val v = 200 + p * 50
+                prefs.radius = v
+                show(v)
+            }, matchWidth().apply { topMargin = dp(4) })
+        }
+    }
+
+    // ----- Avvio automatico -----
+
+    private fun autoStartCard() {
+        val card = card("Avvio automatico", null)
+
+        // In auto: Bluetooth
+        card.addView(label("In auto", 16f, C.INK, bold = true))
+        val carName = prefs.carBtName
+        card.addView(label(
+            if (carName != null) "Parte quando il telefono si collega a $carName e si ferma quando scendi."
+            else "Scegli il Bluetooth della tua auto: l'app partirà da sola quando sali.",
+            14f, C.MUTED).apply { setPadding(0, dp(2), 0, dp(10)) })
+        val row = hbox()
+        row.addView(pillButton(if (carName == null) "Scegli l'auto" else "Cambia auto", C.PRIMARY, Color.WHITE, true, small = true) {
+            pickCar()
+        }, wrap().apply { rightMargin = dp(8) })
+        if (carName != null) {
+            row.addView(pillButton("Rimuovi", Color.TRANSPARENT, C.MUTED, true, small = true) {
+                prefs.carBtAddress = null; prefs.carBtName = null; render()
+            })
+        }
+        card.addView(row)
+
         divider(card)
-        card.addView(switchRow("Avvio automatico con Google Maps", "Parte e si ferma insieme alla navigazione.",
+        card.addView(label("A piedi o in bici", 16f, C.INK, bold = true))
+        card.addView(label("Scorri dall'alto per aprire le impostazioni rapide, tocca la matita e aggiungi il riquadro " +
+            "\"Point of Interest\": lo accendi con un tocco. Oppure tieni premuta l'icona dell'app → \"Avvia ora\".",
+            14f, C.MUTED).apply { setPadding(0, dp(2), 0, 0) })
+
+        divider(card)
+        card.addView(switchRow("Con Google Maps (avanzato)",
+            "Parte quando avvii una navigazione in Maps. Richiede l'accesso alle notifiche: l'app legge solo quella di Maps.",
             prefs.autoWithMaps) { prefs.autoWithMaps = it; render() })
+        if (prefs.autoWithMaps && !hasListenerAccess()) {
+            card.addView(label("Se il permesso è bloccato: Info app → ⋮ → Consenti impostazioni con restrizioni.",
+                13f, C.MUTED).apply { setPadding(0, dp(6), 0, dp(8)) })
+            card.addView(pillButton("Concedi accesso alle notifiche", C.PRIMARY_SOFT, C.PRIMARY, true, small = true) {
+                open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+        }
+    }
+
+    private fun pickCar() {
+        if (Build.VERSION.SDK_INT >= 31 && !granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 4)
+            return
+        }
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        val devices = try { adapter?.bondedDevices?.toList() } catch (_: SecurityException) { null } ?: emptyList()
+        if (devices.isEmpty()) {
+            Toast.makeText(this, "Nessun dispositivo Bluetooth associato. Collega prima il telefono all'auto.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val names = devices.map { d -> (try { d.name } catch (_: SecurityException) { null }) ?: d.address }
+        AlertDialog.Builder(this)
+            .setTitle("Qual è la tua auto?")
+            .setItems(names.toTypedArray()) { _, which ->
+                prefs.carBtAddress = devices[which].address
+                prefs.carBtName = names[which]
+                render()
+            }
+            .setNegativeButton("Annulla", null)
+            .show()
     }
 
     // ----- Voce -----
@@ -230,8 +337,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val languages = listOf("it" to "Italiano", "en" to "English", "fr" to "Français", "de" to "Deutsch", "es" to "Español")
 
     private val samples = mapOf(
-        "it" to "Qui vicino, a 300 metri: Castello Sforzesco. È una grande fortezza del Quattrocento, oggi sede di musei e collezioni d'arte.",
-        "en" to "Nearby, 300 metres away: Sforza Castle. A large fifteenth-century fortress, now home to museums and art collections.",
+        "it" to "Alla tua sinistra, a 120 metri: Castello Sforzesco. È una grande fortezza del Quattrocento, oggi sede di musei e collezioni d'arte.",
+        "en" to "On your left, 120 metres away: Sforza Castle. A large fifteenth-century fortress, now home to museums and art collections.",
         "fr" to "À proximité, à 300 mètres : le château des Sforza. Une grande forteresse du quinzième siècle, qui abrite aujourd'hui des musées.",
         "de" to "In der Nähe, 300 Meter entfernt: das Castello Sforzesco. Eine große Festung aus dem fünfzehnten Jahrhundert, heute ein Museum.",
         "es" to "Cerca, a 300 metros: el Castillo Sforzesco. Una gran fortaleza del siglo quince, hoy sede de museos.",
@@ -358,6 +465,45 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ----- Visti di recente -----
+
+    private fun historyCard() {
+        val list = prefs.history
+        if (list.isEmpty()) return
+        val card = card("Visti di recente", null)
+        list.take(15).forEachIndexed { i, s ->
+            if (i > 0) divider(card)
+            val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(s.savedAt))
+            card.addView(label(s.title, 16f, C.INK, bold = true))
+            card.addView(label(time, 12f, C.MUTED))
+            val row = hbox().apply { setPadding(0, dp(8), 0, 0) }
+            row.addView(pillButton("Portami", C.PRIMARY, Color.WHITE, true, small = true) { navigateTo(s.lat, s.lon) },
+                wrap().apply { rightMargin = dp(8) })
+            row.addView(pillButton("Leggi", C.PRIMARY_SOFT, C.PRIMARY, true, small = true) {
+                open(Intent(Intent.ACTION_VIEW, Uri.parse(s.url)))
+            }, wrap().apply { rightMargin = dp(8) })
+            row.addView(pillButton("Salva", Color.TRANSPARENT, C.PRIMARY, true, small = true) {
+                Toast.makeText(this, if (prefs.addSaved(s.copy(savedAt = System.currentTimeMillis())))
+                    "Salvato" else "Era già salvato", Toast.LENGTH_SHORT).show()
+                render()
+            })
+            card.addView(row)
+        }
+        divider(card)
+        card.addView(pillButton("Svuota l'elenco", Color.TRANSPARENT, C.MUTED, true, small = true) {
+            prefs.clearHistory(); render()
+        })
+    }
+
+    private fun navigateTo(lat: Double, lon: Double) {
+        val mode = prefs.modePref ?: Mode.CAR
+        open(
+            Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$lat,$lon&mode=${mode.mapsMode}"))
+                .setPackage(PoiService.MAPS_PACKAGE),
+            Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon"))
+        )
+    }
+
     // ----- Luoghi salvati -----
 
     private fun savedCard() {
@@ -374,11 +520,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             card.addView(label("Salvato il $date", 13f, C.MUTED))
             val row = hbox().apply { setPadding(0, dp(10), 0, dp(4)) }
             row.addView(pillButton("Portami", C.PRIMARY, Color.WHITE, true, small = true) {
-                open(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${s.lat},${s.lon}&mode=d"))
-                        .setPackage(PoiService.MAPS_PACKAGE),
-                    Intent(Intent.ACTION_VIEW, Uri.parse("geo:${s.lat},${s.lon}?q=${s.lat},${s.lon}"))
-                )
+                navigateTo(s.lat, s.lon)
             }, wrap().apply { rightMargin = dp(8) })
             if (s.url.isNotBlank()) {
                 row.addView(pillButton("Leggi", C.PRIMARY_SOFT, C.PRIMARY, true, small = true) {

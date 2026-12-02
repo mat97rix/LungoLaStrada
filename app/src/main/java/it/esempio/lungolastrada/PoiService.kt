@@ -25,11 +25,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Servizio in primo piano: segue la posizione GPS e, quando passi vicino a un punto di interesse,
- * mostra una notifica con foto e breve spiegazione, e (se attivo) la legge ad alta voce.
- * Pulsanti: "Vai" (apre Google Maps), "Ascolta", "Salva".
+ * Servizio in primo piano: segue la posizione, capisce se sei a piedi, in bici o in auto,
+ * e quando passi vicino a un punto di interesse lo annuncia (notifica + voce),
+ * dicendo anche da che parte si trova.
  */
 class PoiService : Service(), LocationListener {
+
+    /** Chi ha avviato il servizio: serve per sapere chi può fermarlo da solo. */
+    enum class Source { MANUAL, CAR_BLUETOOTH, MAPS }
 
     companion object {
         private const val TAG = "PoiService"
@@ -38,6 +41,7 @@ class PoiService : Service(), LocationListener {
         const val ACTION_SPEAK = "it.esempio.lungolastrada.SPEAK"
         const val ACTION_SAVE = "it.esempio.lungolastrada.SAVE"
 
+        const val EXTRA_SOURCE = "source"
         const val EXTRA_TEXT = "text"
         const val EXTRA_ID = "id"
         const val EXTRA_TITLE = "title"
@@ -49,20 +53,17 @@ class PoiService : Service(), LocationListener {
         private const val CH_POI = "punti_interesse_2"
         private const val STATUS_ID = 1
 
-        /** Nuova ricerca se ti sei spostato di almeno tanti metri... */
-        private const val REQUERY_DISTANCE_M = 150f
-        /** ...oppure se è passato questo tempo dall'ultima. */
-        private const val REQUERY_TIME_MS = 60_000L
-        /** Pausa minima tra due avvisi, per non riempirti di notifiche. */
-        private const val MIN_GAP_BETWEEN_ALERTS_MS = 45_000L
-
         const val MAPS_PACKAGE = "com.google.android.apps.maps"
 
         @Volatile var isRunning = false
             private set
+        @Volatile var source: Source = Source.MANUAL
+            private set
+        @Volatile var currentMode: Mode = Mode.WALK
+            private set
 
-        fun start(ctx: Context) {
-            val i = Intent(ctx, PoiService::class.java).setAction(ACTION_START)
+        fun start(ctx: Context, from: Source = Source.MANUAL) {
+            val i = Intent(ctx, PoiService::class.java).setAction(ACTION_START).putExtra(EXTRA_SOURCE, from.name)
             try {
                 ctx.startForegroundService(i)
             } catch (e: Exception) {
@@ -75,7 +76,12 @@ class PoiService : Service(), LocationListener {
             ctx.stopService(Intent(ctx, PoiService::class.java))
         }
 
-        /** Fa pronunciare un testo (usato anche dal pulsante "Prova la voce"). */
+        /** Ferma il servizio solo se era stato avviato da quella fonte (es. il Bluetooth dell'auto). */
+        fun stopIfStartedBy(ctx: Context, from: Source) {
+            if (isRunning && source == from) stop(ctx)
+        }
+
+        /** Fa pronunciare un testo. */
         fun speak(ctx: Context, text: String) {
             try {
                 ctx.startService(Intent(ctx, PoiService::class.java).setAction(ACTION_SPEAK).putExtra(EXTRA_TEXT, text))
@@ -83,9 +89,6 @@ class PoiService : Service(), LocationListener {
                 Log.w(TAG, "Voce non disponibile: ${e.message}")
             }
         }
-
-        fun spokenDistance(m: Float): String =
-            if (m < 1000) "${(m / 10).toInt() * 10} metri" else "%.1f chilometri".format(m / 1000)
     }
 
     private lateinit var prefs: Prefs
@@ -99,8 +102,13 @@ class PoiService : Service(), LocationListener {
     private var lastQueryLocation: Location? = null
     private var lastQueryTime = 0L
     @Volatile private var lastAlertTime = 0L
-    /** Punti già segnalati in questo viaggio (non li ripete). */
+    /** Punti già segnalati in questo giro (non li ripete). */
     private val alreadyShown = HashSet<Long>()
+
+    // Rilevamento della modalità: media della velocità + conferma su più letture.
+    private var speedAvg = -1f
+    private var candidate: Mode? = null
+    private var candidateCount = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -125,16 +133,7 @@ class PoiService : Service(), LocationListener {
                 return START_NOT_STICKY
             }
             ACTION_SAVE -> {
-                val added = prefs.addSaved(
-                    Prefs.Saved(
-                        id = intent.getLongExtra(EXTRA_ID, 0),
-                        title = intent.getStringExtra(EXTRA_TITLE) ?: "",
-                        lat = intent.getDoubleExtra(EXTRA_LAT, 0.0),
-                        lon = intent.getDoubleExtra(EXTRA_LON, 0.0),
-                        url = intent.getStringExtra(EXTRA_URL) ?: "",
-                        savedAt = System.currentTimeMillis(),
-                    )
-                )
+                val added = prefs.addSaved(savedFrom(intent))
                 Toast.makeText(this, if (added) "Salvato tra i luoghi da visitare" else "Era già salvato", Toast.LENGTH_SHORT).show()
                 if (!isRunning) stopSelf()
                 return START_NOT_STICKY
@@ -142,6 +141,10 @@ class PoiService : Service(), LocationListener {
         }
 
         if (isRunning) return START_NOT_STICKY
+
+        val from = intent?.getStringExtra(EXTRA_SOURCE)?.let { n -> Source.entries.firstOrNull { it.name == n } } ?: Source.MANUAL
+        source = from
+        currentMode = prefs.modePref ?: if (from == Source.MANUAL) Mode.WALK else Mode.CAR
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -166,6 +169,7 @@ class PoiService : Service(), LocationListener {
 
     override fun onDestroy() {
         isRunning = false
+        source = Source.MANUAL
         try { lm.removeUpdates(this) } catch (_: Exception) {}
         executor?.shutdownNow()
         executor = null
@@ -173,7 +177,7 @@ class PoiService : Service(), LocationListener {
         super.onDestroy()
     }
 
-    // ---------- Posizione ----------
+    // ---------- Posizione e modalità ----------
 
     private fun startLocationUpdates(): Boolean {
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -182,11 +186,11 @@ class PoiService : Service(), LocationListener {
         return try {
             var any = false
             if (fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 25f, this, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 4_000L, 15f, this, Looper.getMainLooper())
                 any = true
             }
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 15_000L, 50f, this, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 15_000L, 40f, this, Looper.getMainLooper())
                 any = true
             }
             any
@@ -195,34 +199,69 @@ class PoiService : Service(), LocationListener {
         }
     }
 
+    private fun updateMode(loc: Location) {
+        val fixed = prefs.modePref
+        if (fixed != null) { setMode(fixed); return }
+        if (loc.provider != LocationManager.GPS_PROVIDER || !loc.hasSpeed()) return
+
+        speedAvg = if (speedAvg < 0) loc.speed else speedAvg * 0.7f + loc.speed * 0.3f
+        val m = Mode.fromSpeed(speedAvg)
+        if (m == currentMode) { candidate = null; candidateCount = 0; return }
+        if (m == candidate) candidateCount++ else { candidate = m; candidateCount = 1 }
+        // Uscire dalla modalità auto richiede più conferme: un semaforo o una coda non ti fanno "scendere".
+        val needed = if (currentMode == Mode.CAR) 10 else 3
+        if (candidateCount >= needed) {
+            setMode(m)
+            candidate = null
+            candidateCount = 0
+        }
+    }
+
+    private fun setMode(m: Mode) {
+        if (m == currentMode) return
+        currentMode = m
+        lastQueryLocation = null // nuova ricerca subito, con il nuovo raggio
+        nm.notify(STATUS_ID, statusNotification())
+    }
+
     override fun onLocationChanged(location: Location) {
+        updateMode(location)
+        val mode = currentMode
+
         val now = System.currentTimeMillis()
         val last = lastQueryLocation
-        val moved = last == null || location.distanceTo(last) >= REQUERY_DISTANCE_M
-        val stale = now - lastQueryTime >= REQUERY_TIME_MS
+        val moved = last == null || location.distanceTo(last) >= mode.requeryMeters
+        val stale = now - lastQueryTime >= mode.requeryMs
         if (!moved && !stale) return
-        if (now - lastAlertTime < MIN_GAP_BETWEEN_ALERTS_MS) return
+        if (now - lastAlertTime < mode.minGapMs) return
         val ex = executor ?: return
         if (!busy.compareAndSet(false, true)) return
 
         lastQueryLocation = location
         lastQueryTime = now
-        val lat = location.latitude
-        val lon = location.longitude
-        val radius = prefs.radius
+        val here = Location(location)
+        val radius = mode.radius(prefs)
         val lang = prefs.lang
         val cats = prefs.categories
 
         ex.execute {
             try {
-                val poi = WikiRepo.nearby(lat, lon, radius, lang, cats)
-                    .firstOrNull { it.distance <= radius && it.id !in alreadyShown }
+                val poi = WikiRepo.nearby(here.latitude, here.longitude, radius, lang, cats)
+                    .asSequence()
+                    .filter { it.distance <= radius && it.id !in alreadyShown }
+                    .filter { it.articleLength >= mode.minArticleLength }
+                    .map { it to Side.of(here, it.lat, it.lon) }
+                    // In auto e in bici non ha senso annunciare ciò che hai già superato.
+                    .filter { (_, side) -> mode == Mode.WALK || side != Side.BEHIND }
+                    .firstOrNull()
                 if (poi != null) {
-                    alreadyShown += poi.id
+                    val (p, side) = poi
+                    alreadyShown += p.id
                     lastAlertTime = System.currentTimeMillis()
-                    showPoiNotification(poi)
+                    prefs.addHistory(Prefs.Saved(p.id, p.title, p.lat, p.lon, p.wikiUrl, System.currentTimeMillis()))
+                    showPoiNotification(p, side, mode)
                     if (prefs.voiceAuto) {
-                        val text = spokenText(poi)
+                        val text = spokenText(p, side, lang)
                         main.post { speaker.speak(text, lang) }
                     }
                 }
@@ -242,19 +281,28 @@ class PoiService : Service(), LocationListener {
 
     // ---------- Testi ----------
 
-    /** Testo letto ad alta voce: nome, distanza e le prime due frasi. */
-    private fun spokenText(poi: Poi): String {
+    /** Testo letto ad alta voce: direzione, distanza, nome e le prime due frasi. */
+    private fun spokenText(poi: Poi, side: Side?, lang: String): String {
         val sentences = poi.extract.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
         val short = sentences.take(2).joinToString(" ").let { if (it.length > 350) it.take(350) else it }
-        return "Qui vicino, a ${spokenDistance(poi.distance)}: ${poi.title}. $short"
+        return "${Phrases.intro(lang, side, poi.distance)}: ${poi.title}. $short"
     }
+
+    private fun savedFrom(intent: Intent) = Prefs.Saved(
+        id = intent.getLongExtra(EXTRA_ID, 0),
+        title = intent.getStringExtra(EXTRA_TITLE) ?: "",
+        lat = intent.getDoubleExtra(EXTRA_LAT, 0.0),
+        lon = intent.getDoubleExtra(EXTRA_LON, 0.0),
+        url = intent.getStringExtra(EXTRA_URL) ?: "",
+        savedAt = System.currentTimeMillis(),
+    )
 
     // ---------- Notifiche ----------
 
     private fun createChannels() {
         nm.createNotificationChannel(
             NotificationChannel(CH_STATUS, "Servizio attivo", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Indica che l'app sta cercando punti di interesse lungo il percorso"
+                description = "Indica che l'app sta cercando punti di interesse intorno a te"
             }
         )
         nm.createNotificationChannel(
@@ -275,63 +323,70 @@ class PoiService : Service(), LocationListener {
             this, 1, Intent(this, PoiService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val mode = currentMode
+        val r = mode.radius(prefs)
+        val auto = if (prefs.modePref == null) " (automatico)" else ""
         return Notification.Builder(this, CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_poi)
-            .setContentTitle("Point of Interest è attivo")
-            .setContentText("Ti avviso quando passi vicino a un punto di interesse")
+            .setContentTitle("Point of Interest · ${mode.label}$auto")
+            .setContentText("Ti avviso entro ${if (r < 1000) "$r m" else "%.1f km".format(r / 1000f)}")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Ferma", stop).build())
             .build()
     }
 
-    private fun showPoiNotification(poi: Poi) {
+    private fun showPoiNotification(poi: Poi, side: Side?, mode: Mode) {
         val notifId = (poi.id % 1_000_000).toInt() * 4 + 100
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-
-        // "Vai": avvia la navigazione di Google Maps verso il punto.
-        val navIntent = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${poi.lat},${poi.lon}&mode=d"))
-            .setPackage(MAPS_PACKAGE)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val go = PendingIntent.getActivity(this, notifId, navIntent, flags)
 
         // Tocco sulla notifica: apre la voce di Wikipedia.
         val readIntent = Intent(Intent.ACTION_VIEW, Uri.parse(poi.wikiUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val read = PendingIntent.getActivity(this, notifId + 1, readIntent, flags)
 
-        val listen = PendingIntent.getService(
-            this, notifId + 2,
-            Intent(this, PoiService::class.java).setAction(ACTION_SPEAK).putExtra(EXTRA_TEXT, spokenText(poi)),
-            flags
-        )
-        val save = PendingIntent.getService(
-            this, notifId + 3,
-            Intent(this, PoiService::class.java).setAction(ACTION_SAVE)
-                .putExtra(EXTRA_ID, poi.id).putExtra(EXTRA_TITLE, poi.title)
-                .putExtra(EXTRA_LAT, poi.lat).putExtra(EXTRA_LON, poi.lon).putExtra(EXTRA_URL, poi.wikiUrl),
-            flags
-        )
-
         val dist = if (poi.distance < 1000) "${poi.distance.toInt()} m" else "%.1f km".format(poi.distance / 1000)
-        val subtitle = listOf(dist, poi.description.ifBlank { poi.category.label })
+        val where = listOfNotNull(dist, Phrases.sideShort(side)).joinToString(" ")
+        val subtitle = listOf(where, poi.description.ifBlank { poi.category.label })
             .filter { it.isNotBlank() }.joinToString(" · ")
         val text = poi.extract.let { if (it.length > 450) it.take(447).trimEnd() + "…" else it }
+        val footer = if (mode == Mode.CAR) "\n\nLo trovi in \"Visti di recente\" quando ti fermi." else ""
 
         val b = Notification.Builder(this, CH_POI)
             .setSmallIcon(R.drawable.ic_stat_poi)
             .setContentTitle(poi.title)
             .setSubText(poi.category.label)
             .setContentText(subtitle)
-            .setStyle(Notification.BigTextStyle().setBigContentTitle(poi.title).bigText("$subtitle\n\n$text"))
+            .setStyle(Notification.BigTextStyle().setBigContentTitle(poi.title).bigText("$subtitle\n\n$text$footer"))
             .setContentIntent(read)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_RECOMMENDATION)
-            .addAction(Notification.Action.Builder(null, "Vai", go).build())
-            .addAction(Notification.Action.Builder(null, "Ascolta", listen).build())
-            .addAction(Notification.Action.Builder(null, "Salva", save).build())
+
+        // In auto niente pulsanti: si ascolta e basta, il posto resta nel diario.
+        if (mode != Mode.CAR) {
+            val navIntent = Intent(Intent.ACTION_VIEW,
+                Uri.parse("google.navigation:q=${poi.lat},${poi.lon}&mode=${mode.mapsMode}"))
+                .setPackage(MAPS_PACKAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val go = PendingIntent.getActivity(this, notifId, navIntent, flags)
+            val listen = PendingIntent.getService(
+                this, notifId + 2,
+                Intent(this, PoiService::class.java).setAction(ACTION_SPEAK)
+                    .putExtra(EXTRA_TEXT, spokenText(poi, side, prefs.lang)),
+                flags
+            )
+            val save = PendingIntent.getService(
+                this, notifId + 3,
+                Intent(this, PoiService::class.java).setAction(ACTION_SAVE)
+                    .putExtra(EXTRA_ID, poi.id).putExtra(EXTRA_TITLE, poi.title)
+                    .putExtra(EXTRA_LAT, poi.lat).putExtra(EXTRA_LON, poi.lon).putExtra(EXTRA_URL, poi.wikiUrl),
+                flags
+            )
+            b.addAction(Notification.Action.Builder(null, "Vai", go).build())
+                .addAction(Notification.Action.Builder(null, "Ascolta", listen).build())
+                .addAction(Notification.Action.Builder(null, "Salva", save).build())
+        }
 
         WikiRepo.thumbnail(poi.thumbUrl)?.let { b.setLargeIcon(it) }
-
         nm.notify(notifId, b.build())
     }
 }

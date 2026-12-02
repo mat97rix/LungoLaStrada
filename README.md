@@ -14,6 +14,13 @@ App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una 
    - **Nessuna limitazione batteria**, altrimenti Android potrebbe bloccare l'avvio automatico.
 5. Avvia una navigazione in Google Maps: l'app parte da sola, e lo vedi dalla notifica "Lungo la strada è attivo". Quando la navigazione finisce, si ferma da sola.
 
+## Novità della versione 1.3
+
+- **A piedi, in bici, in auto**: l'app capisce dalla velocità come ti muovi e cambia raggio, posti segnalati e frequenza degli avvisi. Puoi anche scegliere la modalità a mano.
+- **Direzione**: "alla tua sinistra, a 80 metri…". In bici e in auto i posti già superati non vengono annunciati.
+- **In auto solo voce**: niente pulsanti nella notifica. Ogni posto finisce in **Visti di recente**, da riprendere quando ti fermi.
+- **Avvio automatico senza accesso alle notifiche**: quando il telefono si collega al **Bluetooth dell'auto**, oppure con il **riquadro nelle impostazioni rapide** o la scorciatoia sull'icona. L'avvio con Google Maps resta come opzione avanzata.
+
 ## Novità della versione 1.2
 
 - Nuovo nome e nuova icona: **Point of Interest**.

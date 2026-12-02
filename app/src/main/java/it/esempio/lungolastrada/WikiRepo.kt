@@ -17,6 +17,8 @@ data class Poi(
     val extract: String,
     val thumbUrl: String?,
     val category: Category,
+    /** Lunghezza della voce in byte: più è lunga, più il posto è notevole. */
+    val articleLength: Int,
     val distance: Float,
     val lang: String,
 ) {
@@ -32,13 +34,13 @@ data class Poi(
  */
 object WikiRepo {
 
-    private const val USER_AGENT = "LungoLaStrada/1.1 (app Android personale)"
+    private const val USER_AGENT = "PointOfInterest/1.3 (https://github.com/mat97rix/LungoLaStrada)"
 
     fun nearby(lat: Double, lon: Double, radius: Int, lang: String, categories: Set<Category>): List<Poi> {
         val r = radius.coerceIn(10, 10000)
         val url = "https://$lang.wikipedia.org/w/api.php?action=query&format=json&formatversion=2" +
             "&generator=geosearch&ggscoord=$lat%7C$lon&ggsradius=$r&ggslimit=20" +
-            "&prop=coordinates%7Cdescription%7Cextracts%7Cpageimages" +
+            "&prop=coordinates%7Cdescription%7Cextracts%7Cpageimages%7Cinfo" +
             "&exintro=1&explaintext=1&exsentences=3&exlimit=20" +
             "&piprop=thumbnail&pithumbsize=256&pilimit=20"
 
@@ -64,6 +66,7 @@ object WikiRepo {
                 extract = p.optString("extract", ""),
                 thumbUrl = p.optJSONObject("thumbnail")?.optString("source")?.ifBlank { null },
                 category = Category.of(title, desc),
+                articleLength = p.optInt("length", 0),
                 distance = dist[0],
                 lang = lang,
             )
