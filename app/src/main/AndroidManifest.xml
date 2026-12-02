@@ -18,6 +18,7 @@
     </queries>
 
     <application
+        android:name=".PoiApp"
         android:label="Point of Interest"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -33,6 +34,20 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+
+        <activity android:name=".OnboardingActivity" android:exported="false" />
+        <activity android:name=".MapActivity" android:exported="false" />
+
+        <!-- Condivisione dell'immagine del diario -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Avvio automatico quando il telefono si collega al Bluetooth dell'auto -->
         <receiver

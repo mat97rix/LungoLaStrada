@@ -39,11 +39,15 @@ enum class Mode(
 enum class Side { AHEAD, RIGHT, LEFT, BEHIND;
 
     companion object {
-        /** null se non sappiamo dove sei rivolto (fermo o GPS senza direzione). */
-        fun of(from: Location, lat: Double, lon: Double): Side? {
-            if (!from.hasBearing() || !from.hasSpeed() || from.speed < 0.8f) return null
+        /**
+         * Se ti muovi usa la direzione del GPS; se sei fermo usa la bussola ([compass], gradi dal nord vero).
+         * null se non sappiamo dove sei rivolto.
+         */
+        fun of(from: Location, lat: Double, lon: Double, compass: Float? = null): Side? {
+            val moving = from.hasBearing() && from.hasSpeed() && from.speed >= 0.8f
+            val heading = if (moving) from.bearing else compass ?: return null
             val target = Location("poi").apply { latitude = lat; longitude = lon }
-            val d = ((from.bearingTo(target) - from.bearing + 540f) % 360f) - 180f
+            val d = ((from.bearingTo(target) - heading + 540f) % 360f) - 180f
             return when {
                 d >= -40f && d <= 40f -> AHEAD
                 d > 40f && d <= 140f -> RIGHT

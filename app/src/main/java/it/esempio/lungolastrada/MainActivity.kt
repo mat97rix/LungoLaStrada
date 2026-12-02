@@ -69,6 +69,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        if (!prefs.onboarded) {
+            startActivity(Intent(this, OnboardingActivity::class.java))
+            finish()
+            return
+        }
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply {
             setBackgroundColor(C.BG)
@@ -95,6 +100,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun handleStartIntent(i: Intent?) {
+        if (!::content.isInitialized) return
         if (i?.action == ACTION_START_FROM_SHORTCUT && hasLocation() && !PoiService.isRunning) {
             PoiService.start(this)
             content.postDelayed({ render() }, 600)
@@ -103,11 +109,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
-        render()
+        if (::content.isInitialized) render()
     }
 
     override fun onDestroy() {
         tts?.shutdown()
+        tts = null
         super.onDestroy()
     }
 
@@ -127,13 +134,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun render() {
         content.removeAllViews()
         header()
+        crashCard()
         if (steps().any { !it.done }) setupCard()
+        placesCard()
         modeCard()
         autoStartCard()
         voiceCard()
         categoriesCard()
+        offlineCard()
         historyCard()
         savedCard()
+        creditsCard()
         content.addView(View(this), LinearLayout.LayoutParams(1, bottomInset + dp(28)))
     }
 
@@ -463,6 +474,135 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (pair.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(8) })
             card.addView(row, matchWidth())
         }
+    }
+
+    // ----- Rapporto errori -----
+
+    private fun crashCard() {
+        val report = CrashReport.pending(this) ?: return
+        val card = card("L'app si è chiusa per un errore", null)
+        card.addView(label("Puoi inviarmi il rapporto tecnico per aiutarmi a correggerlo. Contiene solo il modello " +
+            "del telefono e i dettagli dell'errore: nessuna posizione né dato personale.", 14f, C.MUTED))
+        val row = hbox().apply { setPadding(0, dp(12), 0, 0) }
+        row.addView(pillButton("Invia rapporto", C.PRIMARY, Color.WHITE, true, small = true) {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "Point of Interest: rapporto errore")
+                putExtra(Intent.EXTRA_TEXT, report)
+            }
+            try { startActivity(Intent.createChooser(send, "Invia il rapporto con…")) } catch (_: Exception) {}
+            CrashReport.clear(this)
+            render()
+        }, wrap().apply { rightMargin = dp(8) })
+        row.addView(pillButton("Ignora", Color.TRANSPARENT, C.MUTED, true, small = true) {
+            CrashReport.clear(this); render()
+        })
+        card.addView(row)
+    }
+
+    // ----- Mappa e diario -----
+
+    private fun placesCard() {
+        val todayCount = DiaryShare.today(prefs).size
+        val card = card("I tuoi luoghi",
+            if (todayCount > 0) "oggi: $todayCount" else null)
+        val row = hbox()
+        row.addView(pillButton("Mappa", C.PRIMARY, Color.WHITE, true, small = true) {
+            startActivity(Intent(this, MapActivity::class.java))
+        }, wrap().apply { rightMargin = dp(8) })
+        row.addView(pillButton("Condividi il diario di oggi", C.PRIMARY_SOFT, C.PRIMARY, todayCount > 0, small = true) {
+            try { DiaryShare.share(this, DiaryShare.today(prefs)) } catch (e: Exception) {
+                Toast.makeText(this, "Non riesco a creare l'immagine", Toast.LENGTH_SHORT).show()
+            }
+        })
+        card.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }, matchWidth())
+        if (todayCount == 0) {
+            card.addView(label("Quando l'app ti avrà segnalato qualche posto, qui potrai condividere il diario della giornata.",
+                13f, C.MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        }
+    }
+
+    // ----- Offline -----
+
+    private var downloading = false
+
+    private fun offlineCard() {
+        val card = card("Senza rete", null)
+        card.addView(label("Scarica i posti della zona in cui ti trovi (10 km intorno): funzioneranno anche in montagna " +
+            "o all'estero senza internet. Le foto e il \"Di più\" richiedono comunque la rete.", 14f, C.MUTED))
+        val status = label("", 14f, C.INK).apply { setPadding(0, dp(8), 0, 0) }
+        card.addView(status)
+        card.addView(pillButton(if (downloading) "Scaricamento in corso…" else "Scarica questa zona",
+            C.PRIMARY, Color.WHITE, !downloading && hasLocation(), small = true) {
+            downloadHere(status)
+        }, wrap().apply { topMargin = dp(10) })
+
+        val areas = WikiRepo.Offline.areas(this)
+        areas.forEach { a ->
+            divider(card)
+            val row = hbox().apply { gravity = Gravity.CENTER_VERTICAL }
+            val texts = vbox()
+            texts.addView(label(a.name, 16f, C.INK, bold = true))
+            texts.addView(label("${a.count} posti · ${a.lang.uppercase()}", 13f, C.MUTED))
+            row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(pillButton("Elimina", Color.TRANSPARENT, C.MUTED, true, small = true) {
+                WikiRepo.Offline.delete(a); render()
+            })
+            card.addView(row, matchWidth())
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun downloadHere(status: TextView) {
+        val lm = getSystemService(android.location.LocationManager::class.java)
+        val loc = try {
+            listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }
+        } catch (_: SecurityException) { null }
+        if (loc == null) {
+            Toast.makeText(this, "Posizione non ancora disponibile: avvia l'app per qualche secondo e riprova.", Toast.LENGTH_LONG).show()
+            return
+        }
+        downloading = true
+        render()
+        val lang = prefs.lang
+        val name = "Zona di %.3f, %.3f".format(java.util.Locale.US, loc.latitude, loc.longitude)
+        Thread {
+            val result = try {
+                val n = WikiRepo.Offline.download(this, loc.latitude, loc.longitude, lang, name) { done, total ->
+                    runOnUiThread { status.text = "Scaricati $done di $total…" }
+                }
+                "Fatto: $n posti disponibili offline."
+            } catch (e: Exception) {
+                "Scaricamento non riuscito. Controlla la connessione e riprova."
+            }
+            runOnUiThread {
+                downloading = false
+                Toast.makeText(this, result, Toast.LENGTH_LONG).show()
+                render()
+            }
+        }.start()
+    }
+
+    // ----- Crediti e privacy -----
+
+    private fun creditsCard() {
+        val card = card("Crediti e privacy", null)
+        card.addView(label("Testi da Wikipedia, con licenza CC BY-SA 4.0: tocca un posto per aprire la voce originale " +
+            "con i suoi autori. Le foto vengono da Wikimedia Commons, ognuna con la propria licenza indicata sulla voce. " +
+            "Mappe © OpenStreetMap contributors (ODbL).\n\n" +
+            "I tuoi dati restano sul telefono: a Wikipedia arrivano solo le coordinate, senza sapere chi sei.",
+            14f, C.MUTED))
+        val row = hbox().apply { setPadding(0, dp(12), 0, 0) }
+        row.addView(pillButton("Privacy", C.PRIMARY_SOFT, C.PRIMARY, true, small = true) {
+            open(Intent(Intent.ACTION_VIEW, Uri.parse(OnboardingActivity.PRIVACY_URL)))
+        }, wrap().apply { rightMargin = dp(8) })
+        row.addView(pillButton("Rivedi l'introduzione", Color.TRANSPARENT, C.PRIMARY, true, small = true) {
+            startActivity(Intent(this, OnboardingActivity::class.java))
+        })
+        card.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }, matchWidth())
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { null }
+        if (version != null) card.addView(label("Versione $version", 12f, C.MUTED).apply { setPadding(0, dp(12), 0, 0) })
     }
 
     // ----- Visti di recente -----

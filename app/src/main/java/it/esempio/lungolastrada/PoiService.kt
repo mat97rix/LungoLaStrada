@@ -10,6 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -29,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * e quando passi vicino a un punto di interesse lo annuncia (notifica + voce),
  * dicendo anche da che parte si trova.
  */
-class PoiService : Service(), LocationListener {
+class PoiService : Service(), LocationListener, SensorEventListener {
 
     /** Chi ha avviato il servizio: serve per sapere chi può fermarlo da solo. */
     enum class Source { MANUAL, CAR_BLUETOOTH, MAPS }
@@ -40,6 +45,7 @@ class PoiService : Service(), LocationListener {
         const val ACTION_STOP = "it.esempio.lungolastrada.STOP"
         const val ACTION_SPEAK = "it.esempio.lungolastrada.SPEAK"
         const val ACTION_SAVE = "it.esempio.lungolastrada.SAVE"
+        const val ACTION_MORE = "it.esempio.lungolastrada.MORE"
 
         const val EXTRA_SOURCE = "source"
         const val EXTRA_TEXT = "text"
@@ -95,6 +101,13 @@ class PoiService : Service(), LocationListener {
     private lateinit var lm: LocationManager
     private lateinit var nm: NotificationManager
     private lateinit var speaker: Speaker
+    private lateinit var sensors: SensorManager
+    /** Direzione della bussola in gradi dal nord vero, aggiornata solo a piedi. */
+    @Volatile private var compass: Float? = null
+    private var compassOn = false
+    private var declination = 0f
+    /** Punti già annunciati in questo giro, per non ripetere doppioni (chiesa e campanile...). */
+    private val announced = ArrayList<Poi>()
     private val main = Handler(Looper.getMainLooper())
     private var executor: ExecutorService? = null
     private val busy = AtomicBoolean(false)
@@ -117,6 +130,7 @@ class PoiService : Service(), LocationListener {
         prefs = Prefs(this)
         lm = getSystemService(LocationManager::class.java)
         nm = getSystemService(NotificationManager::class.java)
+        sensors = getSystemService(SensorManager::class.java)
         speaker = Speaker(this, prefs) { if (!isRunning) stopSelf() }
         createChannels()
     }
@@ -130,6 +144,22 @@ class PoiService : Service(), LocationListener {
             ACTION_SPEAK -> {
                 val text = intent.getStringExtra(EXTRA_TEXT)
                 if (text.isNullOrBlank()) { if (!isRunning) stopSelf() } else speaker.speak(text, prefs.lang)
+                return START_NOT_STICKY
+            }
+            ACTION_MORE -> {
+                val title = intent.getStringExtra(EXTRA_TITLE)
+                val lang = prefs.lang
+                if (title == null) { if (!isRunning) stopSelf(); return START_NOT_STICKY }
+                Thread {
+                    val text = WikiRepo.fullIntro(title, lang)
+                    main.post {
+                        if (text != null) speaker.speak(CleanText.sentences(text, 12, 1500), lang)
+                        else {
+                            Toast.makeText(this, "Non riesco a scaricare il testo completo", Toast.LENGTH_SHORT).show()
+                            if (!isRunning) stopSelf()
+                        }
+                    }
+                }.start()
                 return START_NOT_STICKY
             }
             ACTION_SAVE -> {
@@ -164,6 +194,7 @@ class PoiService : Service(), LocationListener {
         }
         executor = Executors.newSingleThreadExecutor()
         isRunning = true
+        setCompass(currentMode == Mode.WALK)
         return START_NOT_STICKY
     }
 
@@ -171,6 +202,7 @@ class PoiService : Service(), LocationListener {
         isRunning = false
         source = Source.MANUAL
         try { lm.removeUpdates(this) } catch (_: Exception) {}
+        setCompass(false)
         executor?.shutdownNow()
         executor = null
         speaker.shutdown()
@@ -220,11 +252,14 @@ class PoiService : Service(), LocationListener {
     private fun setMode(m: Mode) {
         if (m == currentMode) return
         currentMode = m
+        setCompass(m == Mode.WALK)
         lastQueryLocation = null // nuova ricerca subito, con il nuovo raggio
         nm.notify(STATUS_ID, statusNotification())
     }
 
     override fun onLocationChanged(location: Location) {
+        declination = GeomagneticField(location.latitude.toFloat(), location.longitude.toFloat(),
+            location.altitude.toFloat(), System.currentTimeMillis()).declination
         updateMode(location)
         val mode = currentMode
 
@@ -244,19 +279,22 @@ class PoiService : Service(), LocationListener {
         val lang = prefs.lang
         val cats = prefs.categories
 
+        val heading = compass
         ex.execute {
             try {
-                val poi = WikiRepo.nearby(here.latitude, here.longitude, radius, lang, cats)
+                val poi = WikiRepo.nearby(this, here.latitude, here.longitude, radius, lang, cats)
                     .asSequence()
-                    .filter { it.distance <= radius && it.id !in alreadyShown }
+                    .filter { it.id !in alreadyShown && !isDuplicate(it) }
                     .filter { it.articleLength >= mode.minArticleLength }
-                    .map { it to Side.of(here, it.lat, it.lon) }
+                    .map { it to Side.of(here, it.lat, it.lon, heading) }
                     // In auto e in bici non ha senso annunciare ciò che hai già superato.
                     .filter { (_, side) -> mode == Mode.WALK || side != Side.BEHIND }
-                    .firstOrNull()
+                    // Il più interessante, non solo il più vicino: conta quanto è nota la voce e quanto è vicina.
+                    .maxByOrNull { (p, _) -> score(p, radius) }
                 if (poi != null) {
                     val (p, side) = poi
                     alreadyShown += p.id
+                    synchronized(announced) { announced += p }
                     lastAlertTime = System.currentTimeMillis()
                     prefs.addHistory(Prefs.Saved(p.id, p.title, p.lat, p.lon, p.wikiUrl, System.currentTimeMillis()))
                     showPoiNotification(p, side, mode)
@@ -273,6 +311,63 @@ class PoiService : Service(), LocationListener {
         }
     }
 
+    private fun score(p: Poi, radius: Int): Float {
+        val fame = minOf(p.articleLength, 40_000) / 2_000f          // 0..20
+        val near = (1f - p.distance / radius.toFloat()).coerceIn(0f, 1f) * 10f // 0..10
+        return fame + near
+    }
+
+    private val genericWords = setOf(
+        "chiesa", "campanile", "palazzo", "torre", "castello", "museo", "piazza", "fontana", "monumento",
+        "villa", "porta", "ponte", "santa", "santo", "sant", "della", "delle", "dello", "degli", "dei",
+        "del", "basilica", "cappella", "oratorio", "convento", "monastero", "abbazia", "teatro", "giardino",
+        "church", "tower", "palace", "castle", "museum", "square", "saint", "with", "from",
+    )
+
+    private fun keyWords(title: String) = title.lowercase()
+        .split(Regex("[^\\p{L}]+")).filter { it.length >= 4 && it !in genericWords }.toSet()
+
+    /** "Campanile di San Rocco" subito dopo "Chiesa di San Rocco"? È un doppione. */
+    private fun isDuplicate(p: Poi): Boolean {
+        val words = keyWords(p.title)
+        if (words.isEmpty()) return false
+        val d = FloatArray(1)
+        return synchronized(announced) {
+            announced.any { a ->
+                Location.distanceBetween(a.lat, a.lon, p.lat, p.lon, d)
+                d[0] < 300f && keyWords(a.title).any { it in words }
+            }
+        }
+    }
+
+    // ---------- Bussola (solo a piedi) ----------
+
+    private fun setCompass(on: Boolean) {
+        if (on == compassOn) return
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        if (on && sensor != null) {
+            sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+            compassOn = true
+        } else if (!on) {
+            sensors.unregisterListener(this)
+            compassOn = false
+            compass = null
+        }
+    }
+
+    private val rotation = FloatArray(9)
+    private val orientation = FloatArray(3)
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+        SensorManager.getRotationMatrixFromVector(rotation, event.values)
+        SensorManager.getOrientation(rotation, orientation)
+        val magnetic = Math.toDegrees(orientation[0].toDouble()).toFloat()
+        compass = (magnetic + declination + 360f) % 360f
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
     // Necessari su Android < 11, dove questi metodi non hanno un'implementazione di default.
     @Deprecated("Deprecated in Java")
     override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
@@ -283,8 +378,7 @@ class PoiService : Service(), LocationListener {
 
     /** Testo letto ad alta voce: direzione, distanza, nome e le prime due frasi. */
     private fun spokenText(poi: Poi, side: Side?, lang: String): String {
-        val sentences = poi.extract.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }
-        val short = sentences.take(2).joinToString(" ").let { if (it.length > 350) it.take(350) else it }
+        val short = CleanText.sentences(poi.extract, 2, 350)
         return "${Phrases.intro(lang, side, poi.distance)}: ${poi.title}. $short"
     }
 
@@ -349,7 +443,8 @@ class PoiService : Service(), LocationListener {
         val subtitle = listOf(where, poi.description.ifBlank { poi.category.label })
             .filter { it.isNotBlank() }.joinToString(" · ")
         val text = poi.extract.let { if (it.length > 450) it.take(447).trimEnd() + "…" else it }
-        val footer = if (mode == Mode.CAR) "\n\nLo trovi in \"Visti di recente\" quando ti fermi." else ""
+        val footer = (if (mode == Mode.CAR) "\n\nLo trovi in \"Visti di recente\" quando ti fermi." else "") +
+            "\n\nFonte: Wikipedia · CC BY-SA 4.0"
 
         val b = Notification.Builder(this, CH_POI)
             .setSmallIcon(R.drawable.ic_stat_poi)
@@ -368,10 +463,9 @@ class PoiService : Service(), LocationListener {
                 .setPackage(MAPS_PACKAGE)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val go = PendingIntent.getActivity(this, notifId, navIntent, flags)
-            val listen = PendingIntent.getService(
+            val more = PendingIntent.getService(
                 this, notifId + 2,
-                Intent(this, PoiService::class.java).setAction(ACTION_SPEAK)
-                    .putExtra(EXTRA_TEXT, spokenText(poi, side, prefs.lang)),
+                Intent(this, PoiService::class.java).setAction(ACTION_MORE).putExtra(EXTRA_TITLE, poi.title),
                 flags
             )
             val save = PendingIntent.getService(
@@ -382,7 +476,7 @@ class PoiService : Service(), LocationListener {
                 flags
             )
             b.addAction(Notification.Action.Builder(null, "Vai", go).build())
-                .addAction(Notification.Action.Builder(null, "Ascolta", listen).build())
+                .addAction(Notification.Action.Builder(null, "Di più", more).build())
                 .addAction(Notification.Action.Builder(null, "Salva", save).build())
         }
 

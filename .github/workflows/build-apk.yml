@@ -21,7 +21,22 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Chiave di firma
+        env:
+          KS_B64: ${{ secrets.POI_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "POI_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Firma con la chiave privata"
+          else
+            echo "Segreti non configurati: firma con la chiave di prova"
+          fi
+
       - name: Compila
+        env:
+          POI_KEYSTORE_PASSWORD: ${{ secrets.POI_KEYSTORE_PASSWORD }}
+          POI_KEY_ALIAS: ${{ secrets.POI_KEY_ALIAS }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew

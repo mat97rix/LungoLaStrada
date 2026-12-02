@@ -87,15 +87,52 @@ class Speaker(context: Context, private val prefs: Prefs, private val onIdle: ()
         pending = null
     }
 
+    private var waitToken = 0
+
+    /**
+     * Parla appena possibile: se è in corso una telefonata o un'indicazione di un navigatore
+     * (per esempio "alla rotonda prendi la seconda uscita"), aspetta che finisca.
+     */
     fun speak(text: String, lang: String) {
         if (failed) { onIdle(); return }
         if (!ready) { pending = text to lang; return }
+        val token = ++waitToken
+        speakWhenQuiet(text, lang, token, attempts = 0)
+    }
+
+    private fun speakWhenQuiet(text: String, lang: String, token: Int, attempts: Int) {
+        if (token != waitToken) return // nel frattempo è arrivato un annuncio più recente
+        if (othersTalking()) {
+            if (attempts >= 60) { onIdle(); return } // dopo circa 90 secondi rinuncia
+            main.postDelayed({ speakWhenQuiet(text, lang, token, attempts + 1) }, 1_500)
+            return
+        }
+        speakNow(text, lang)
+    }
+
+    private fun othersTalking(): Boolean {
+        val mode = am.mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE) return true
+        if (ready && tts.isSpeaking) return false // siamo noi: QUEUE_FLUSH sostituisce
+        return try {
+            am.activePlaybackConfigurations.any {
+                it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE ||
+                    it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun speakNow(text: String, lang: String) {
         apply(tts, prefs, lang)
         am.requestAudioFocus(focus)
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "poi-${System.nanoTime()}")
     }
 
     fun stop() {
+        waitToken++
         if (ready) tts.stop()
         am.abandonAudioFocusRequest(focus)
     }

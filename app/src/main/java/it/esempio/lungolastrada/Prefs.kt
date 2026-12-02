@@ -9,6 +9,11 @@ import java.util.Locale
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("impostazioni", Context.MODE_PRIVATE)
 
+    /** L'introduzione del primo avvio è stata vista. */
+    var onboarded: Boolean
+        get() = sp.getBoolean("onboarded", false)
+        set(v) = sp.edit().putBoolean("onboarded", v).apply()
+
     /** Raggio in metri entro cui un punto di interesse viene segnalato. */
     var radius: Int
         get() = sp.getInt("radius", 400)
