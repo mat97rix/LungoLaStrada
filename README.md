@@ -14,6 +14,12 @@ App Android che lavora accanto a Google Maps. Mentre navighi, ti avvisa con una 
    - **Nessuna limitazione batteria**, altrimenti Android potrebbe bloccare l'avvio automatico.
 5. Avvia una navigazione in Google Maps: l'app parte da sola, e lo vedi dalla notifica "Lungo la strada è attivo". Quando la navigazione finisce, si ferma da sola.
 
+## Novità della versione 1.5
+
+- **Nuova mappa** (MapLibre + OpenFreeMap): punti blu per i posti visti, ambra per quelli salvati, la tua posizione, filtri Tutti/Visti/Salvati e schede in basso con "Portami" e "Leggi".
+- **Da passeggero**: la modalità "Sono passeggero", attivabile dall'app o dalla notifica, rimette i pulsanti anche in auto, solo per quel viaggio.
+- **Avvio quando sei su un veicolo**: l'app parte da sola in auto, pullman o treno, anche senza Bluetooth e anche da passeggero.
+
 ## Novità della versione 1.4
 
 - **Introduzione al primo avvio** e [informativa sulla privacy](PRIVACY.md), con i crediti di Wikipedia e OpenStreetMap.

@@ -91,6 +91,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             insets
         }
         tts = TextToSpeech(this, this)
+        if (prefs.autoVehicle) VehicleDetector.enable(this)
         handleStartIntent(intent)
     }
 
@@ -127,6 +128,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
         if (requestCode == 4 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) pickCar()
+        if (requestCode == 5) {
+            val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            prefs.autoVehicle = ok
+            if (ok) VehicleDetector.enable(this)
+            render()
+        }
     }
 
     // ---------- Schermata ----------
@@ -182,6 +189,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         val autoHint = when {
             prefs.carBtName != null -> "In auto parte da sola quando ti colleghi a ${prefs.carBtName}."
+            prefs.autoVehicle -> "Parte da sola quando sali su un veicolo."
             prefs.autoWithMaps && hasListenerAccess() -> "Parte da sola quando avvii una navigazione in Google Maps."
             else -> null
         }
@@ -265,6 +273,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         if (current == null || current == Mode.CAR) {
             divider(card)
+            card.addView(switchRow("Sono passeggero",
+                "In auto tornano i pulsanti Vai, Di più e Salva. Vale per questo viaggio: quando fermi l'app si azzera.",
+                PoiService.passenger) { PoiService.setPassenger(this, it) })
+        }
+
+        if (current == null || current == Mode.CAR) {
+            divider(card)
             card.addView(fieldLabel("Raggio in auto").apply { setPadding(0, 0, 0, dp(4)) })
             val value = label("", 22f, C.INK, bold = true)
             fun show(v: Int) { value.text = if (v < 1000) "$v m" else "%.1f km".format(v / 1000f) }
@@ -283,8 +298,27 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun autoStartCard() {
         val card = card("Avvio automatico", null)
 
+        // Su un veicolo, anche da passeggero
+        card.addView(switchRow("Quando sono su un veicolo",
+            "Parte da sola quando Android riconosce che sei in auto, in pullman o in treno, anche da passeggero. " +
+                "Si ferma quando scendi.",
+            prefs.autoVehicle) { on ->
+            if (on) {
+                if (VehicleDetector.hasPermission(this)) {
+                    prefs.autoVehicle = true
+                    VehicleDetector.enable(this)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    requestPermissions(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION), 5)
+                }
+            } else {
+                prefs.autoVehicle = false
+                VehicleDetector.disable(this)
+            }
+        })
+
+        divider(card)
         // In auto: Bluetooth
-        card.addView(label("In auto", 16f, C.INK, bold = true))
+        card.addView(label("Bluetooth dell'auto", 16f, C.INK, bold = true))
         val carName = prefs.carBtName
         card.addView(label(
             if (carName != null) "Parte quando il telefono si collega a $carName e si ferma quando scendi."

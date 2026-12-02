@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PoiService : Service(), LocationListener, SensorEventListener {
 
     /** Chi ha avviato il servizio: serve per sapere chi può fermarlo da solo. */
-    enum class Source { MANUAL, CAR_BLUETOOTH, MAPS }
+    enum class Source { MANUAL, CAR_BLUETOOTH, MAPS, VEHICLE }
 
     companion object {
         private const val TAG = "PoiService"
@@ -46,6 +46,7 @@ class PoiService : Service(), LocationListener, SensorEventListener {
         const val ACTION_SPEAK = "it.esempio.lungolastrada.SPEAK"
         const val ACTION_SAVE = "it.esempio.lungolastrada.SAVE"
         const val ACTION_MORE = "it.esempio.lungolastrada.MORE"
+        const val ACTION_PASSENGER = "it.esempio.lungolastrada.PASSENGER"
 
         const val EXTRA_SOURCE = "source"
         const val EXTRA_TEXT = "text"
@@ -67,6 +68,18 @@ class PoiService : Service(), LocationListener, SensorEventListener {
             private set
         @Volatile var currentMode: Mode = Mode.WALK
             private set
+        /** Sei passeggero in questo viaggio: in auto tornano i pulsanti. Si azzera quando l'app si ferma. */
+        @Volatile var passenger = false
+
+        fun setPassenger(ctx: Context, on: Boolean) {
+            passenger = on
+            if (isRunning) {
+                try {
+                    ctx.startService(Intent(ctx, PoiService::class.java).setAction(ACTION_PASSENGER))
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         fun start(ctx: Context, from: Source = Source.MANUAL) {
             val i = Intent(ctx, PoiService::class.java).setAction(ACTION_START).putExtra(EXTRA_SOURCE, from.name)
@@ -146,6 +159,11 @@ class PoiService : Service(), LocationListener, SensorEventListener {
                 if (text.isNullOrBlank()) { if (!isRunning) stopSelf() } else speaker.speak(text, prefs.lang)
                 return START_NOT_STICKY
             }
+            ACTION_PASSENGER -> {
+                if (intent.getBooleanExtra("toggle", false)) passenger = !passenger
+                if (isRunning) nm.notify(STATUS_ID, statusNotification()) else stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_MORE -> {
                 val title = intent.getStringExtra(EXTRA_TITLE)
                 val lang = prefs.lang
@@ -201,6 +219,7 @@ class PoiService : Service(), LocationListener, SensorEventListener {
     override fun onDestroy() {
         isRunning = false
         source = Source.MANUAL
+        passenger = false
         try { lm.removeUpdates(this) } catch (_: Exception) {}
         setCompass(false)
         executor?.shutdownNow()
@@ -420,14 +439,21 @@ class PoiService : Service(), LocationListener, SensorEventListener {
         val mode = currentMode
         val r = mode.radius(prefs)
         val auto = if (prefs.modePref == null) " (automatico)" else ""
-        return Notification.Builder(this, CH_STATUS)
+        val b = Notification.Builder(this, CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_poi)
-            .setContentTitle("Point of Interest · ${mode.label}$auto")
+            .setContentTitle("Point of Interest · ${mode.label}${if (mode == Mode.CAR && passenger) ", passeggero" else ""}$auto")
             .setContentText("Ti avviso entro ${if (r < 1000) "$r m" else "%.1f km".format(r / 1000f)}")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Ferma", stop).build())
-            .build()
+        if (mode == Mode.CAR) {
+            val toggle = PendingIntent.getService(
+                this, 2, Intent(this, PoiService::class.java).setAction(ACTION_PASSENGER).putExtra("toggle", true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            b.addAction(Notification.Action.Builder(null, if (passenger) "Guido io" else "Sono passeggero", toggle).build())
+        }
+        return b.build()
     }
 
     private fun showPoiNotification(poi: Poi, side: Side?, mode: Mode) {
@@ -443,7 +469,8 @@ class PoiService : Service(), LocationListener, SensorEventListener {
         val subtitle = listOf(where, poi.description.ifBlank { poi.category.label })
             .filter { it.isNotBlank() }.joinToString(" · ")
         val text = poi.extract.let { if (it.length > 450) it.take(447).trimEnd() + "…" else it }
-        val footer = (if (mode == Mode.CAR) "\n\nLo trovi in \"Visti di recente\" quando ti fermi." else "") +
+        val handsFree = mode == Mode.CAR && !passenger
+        val footer = (if (handsFree) "\n\nLo trovi in \"Visti di recente\" quando ti fermi." else "") +
             "\n\nFonte: Wikipedia · CC BY-SA 4.0"
 
         val b = Notification.Builder(this, CH_POI)
@@ -457,7 +484,7 @@ class PoiService : Service(), LocationListener, SensorEventListener {
             .setCategory(Notification.CATEGORY_RECOMMENDATION)
 
         // In auto niente pulsanti: si ascolta e basta, il posto resta nel diario.
-        if (mode != Mode.CAR) {
+        if (!handsFree) {
             val navIntent = Intent(Intent.ACTION_VIEW,
                 Uri.parse("google.navigation:q=${poi.lat},${poi.lon}&mode=${mode.mapsMode}"))
                 .setPackage(MAPS_PACKAGE)

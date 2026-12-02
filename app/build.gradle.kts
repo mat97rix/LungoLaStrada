@@ -11,8 +11,8 @@ android {
         applicationId = "it.esempio.lungolastrada"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     // Chiave fissa: così ogni nuova versione si installa sopra la precedente.
@@ -51,8 +51,10 @@ android {
 }
 
 dependencies {
-    // Mappa con OpenStreetMap (open source, senza chiave API)
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
+    // Mappa moderna (MapLibre, open source) con le mappe gratuite di OpenFreeMap: nessuna chiave API
+    implementation("org.maplibre.gl:android-sdk:11.5.2")
+    // Riconoscimento "sei su un veicolo" (Google Play services)
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     // FileProvider, per condividere l'immagine del diario
     implementation("androidx.core:core:1.13.1")
 }

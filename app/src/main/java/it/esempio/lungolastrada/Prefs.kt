@@ -29,6 +29,11 @@ class Prefs(context: Context) {
         get() = sp.getString("modePref", null)?.let { n -> Mode.entries.firstOrNull { it.name == n } }
         set(v) = sp.edit().putString("modePref", v?.name).apply()
 
+    /** Avvio automatico quando Android riconosce che sei su un veicolo (anche da passeggero). */
+    var autoVehicle: Boolean
+        get() = sp.getBoolean("autoVehicle", false)
+        set(v) = sp.edit().putBoolean("autoVehicle", v).apply()
+
     /** Bluetooth dell'auto: quando il telefono si collega, l'app parte da sola. */
     var carBtAddress: String?
         get() = sp.getString("carBtAddress", null)
