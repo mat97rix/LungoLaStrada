@@ -64,17 +64,20 @@ class OnboardingActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = PRIMARY
         scroll.setOnApplyWindowInsetsListener { _, insets ->
-            @Suppress("DEPRECATION")
-            val (t, b) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                insets.getInsets(WindowInsets.Type.systemBars()).let { it.top to it.bottom }
-            } else {
-                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
-            }
+            val (t, b) = bars(insets)
             if (t != topInset || b != bottomInset) { topInset = t; bottomInset = b; render() }
             insets
         }
         render()
     }
+
+    @Suppress("DEPRECATION")
+    private fun bars(insets: WindowInsets): Pair<Int, Int> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.systemBars()).let { it.top to it.bottom }
+            } else {
+                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+            }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
